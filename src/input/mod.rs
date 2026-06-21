@@ -3396,6 +3396,106 @@ impl State {
                 }
             }
 
+            // Mod + two-finger scroll: drive the same animated swipe gesture as a 3-finger
+            // touchpad swipe. libinput only emits swipe gesture events for 3+ fingers, so we
+            // synthesize the gesture here from continuous finger-scroll deltas. Vertical scroll
+            // switches workspaces; horizontal scroll scrolls the view. Held modifiers must be
+            // exactly the Mod key (change the condition below to use a different modifier).
+            if modifiers == mod_key.to_modifiers() {
+                let mut redraw = false;
+
+                let action = self.niri.mod_scroll_swipe_gesture.update(horizontal, vertical);
+                let is_vertical = self.niri.mod_scroll_swipe_gesture.is_vertical();
+
+                if action.end() {
+                    if is_vertical {
+                        redraw |= self
+                            .niri
+                            .layout
+                            .workspace_switch_gesture_end(Some(true))
+                            .is_some();
+                    } else {
+                        redraw |= self
+                            .niri
+                            .layout
+                            .view_offset_gesture_end(Some(true))
+                            .is_some();
+                    }
+                } else if is_vertical {
+                    if action.begin() {
+                        if let Some(output) = self.niri.output_under_cursor() {
+                            self.niri
+                                .layout
+                                .workspace_switch_gesture_begin(&output, true);
+                            redraw = true;
+                        }
+                    }
+
+                    let res = self
+                        .niri
+                        .layout
+                        .workspace_switch_gesture_update(vertical, timestamp, true);
+                    if let Some(Some(_)) = res {
+                        redraw = true;
+                    }
+                } else {
+                    if action.begin() {
+                        let output_ws = if is_overview_open {
+                            self.niri.workspace_under_cursor(true)
+                        } else {
+                            self.niri.output_under_cursor().and_then(|output| {
+                                let mon = self.niri.layout.monitor_for_output(&output)?;
+                                Some((output, mon.active_workspace_ref()))
+                            })
+                        };
+
+                        if let Some((output, ws)) = output_ws {
+                            let ws_idx =
+                                self.niri.layout.find_workspace_by_id(ws.id()).unwrap().0;
+                            self.niri.layout.view_offset_gesture_begin(
+                                &output,
+                                Some(ws_idx),
+                                true,
+                            );
+                            redraw = true;
+                        }
+                    }
+
+                    let res = self
+                        .niri
+                        .layout
+                        .view_offset_gesture_update(horizontal, timestamp, true);
+                    if let Some(Some(_)) = res {
+                        redraw = true;
+                    }
+                }
+
+                if redraw {
+                    self.niri.queue_redraw_all();
+                }
+
+                return;
+            } else if self.niri.mod_scroll_swipe_gesture.reset() {
+                // Mod was released mid-gesture; finish the in-progress swipe.
+                let mut redraw = false;
+                if self.niri.mod_scroll_swipe_gesture.is_vertical() {
+                    redraw |= self
+                        .niri
+                        .layout
+                        .workspace_switch_gesture_end(Some(true))
+                        .is_some();
+                } else {
+                    redraw |= self
+                        .niri
+                        .layout
+                        .view_offset_gesture_end(Some(true))
+                        .is_some();
+                }
+                if redraw {
+                    self.niri.queue_redraw_all();
+                }
+            }
+
             if is_mru_open || self.niri.mods_with_finger_scroll_binds.contains(&modifiers) {
                 let ticks = self
                     .niri
